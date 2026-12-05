@@ -1,99 +1,103 @@
-// --- MẠNG WEBSOCKET ĐỒNG BỘ TÊN CHO ROTMGTHIEN V10 ---
-const ROOM_ID = 'rotmgthien_v10';
-const WS_URL = `wss://rotmgthien-ws.<tai-khoan-cua-ban>.workers.dev/?room=${ROOM_ID}`;
-let ws = null, myWsId = '', wsSyncTimer = null, wsRetryMs = 1000;
-const remotes = {};
+export class RoomDO {
+  constructor(state, env) {
+    this.state = state;
+    this.env = env;
+  }
 
-function getPeopleCount() {
-    return Math.min(MAX_ROOM_PEOPLE, 1 + Object.keys(remotes).length);
-}
-function updateOnlineHUD() {
-    document.getElementById('hud-online').textContent = `● ${getPeopleCount()} / ${MAX_ROOM_PEOPLE}`;
-}
-function sendWs(payload) {
-    if (ws && ws.readyState === 1) {
-        try { ws.send(JSON.stringify(payload)); } catch (_) {}
+  async fetch(request) {
+    if (request.headers.get("Upgrade") !== "websocket") {
+      return new Response("OK - rotmgthien WebSocket endpoint", { status: 200 });
     }
-}
 
-function connectWs() {
-    if (ws && ws.readyState <= 1) return;
-    ws = new WebSocket(WS_URL);
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    const server = pair[1];
 
-    ws.onopen = () => {
-        wsRetryMs = 1000;
-        sendWs({ t: 'join', n: myName, c: cfg });
-        startWsSync();
+    this.state.acceptWebSocket(server);
+
+    const id = crypto.randomUUID().slice(0, 8);
+    const me = {
+      id,
+      name: "Hành Giả",
+      cfg: null,
+      nx: 500,
+      ny: 780,
+      med: false,
+      mm: 0,
+      chat: ""
     };
+    server.serializeAttachment(me);
 
-    ws.onmessage = (ev) => {
-        let d;
-        try { d = JSON.parse(ev.data); } catch (_) { return; }
-
-        if (d.t === 'welcome') {
-            myWsId = d.id || '';
-            for (const k in remotes) delete remotes[k];
-            for (const p of (d.players || [])) {
-                if (p && p.id && p.id !== myWsId) upsertRemote(p);
-            }
-            updateOnlineHUD();
-        } else if (d.t === 'state' && d.p && d.p.id && d.p.id !== myWsId) {
-            upsertRemote(d.p);
-            updateOnlineHUD();
-        } else if (d.t === 'leave' && d.id) {
-            delete remotes[d.id];
-            updateOnlineHUD();
-        }
-    };
-
-    ws.onclose = () => {
-        setTimeout(connectWs, wsRetryMs);
-        wsRetryMs = Math.min(8000, wsRetryMs * 1.5);
-    };
-    ws.onerror = () => {
-        try { ws.close(); } catch (_) {}
-    };
-}
-
-function upsertRemote(p) {
-    const rnx = Math.max(0.05, Math.min(0.95, (p.nx ?? 500) / 1000));
-    const rny = Math.max(0.66, Math.min(0.96, (p.ny ?? 780) / 1000));
-    let rp = remotes[p.id];
-    if (!rp) {
-        if (Object.keys(remotes).length >= MAX_CONNS) return;
-        remotes[p.id] = {
-            id: p.id,
-            name: p.name || 'Hành Giả',
-            cfg: p.cfg || cfg,
-            nx: rnx, ny: rny,
-            tnx: rnx, tny: rny,
-            med: !!p.med,
-            walk: 0,
-            chat: p.chat || '',
-            medMins: p.mm || 0
-        };
-    } else {
-        rp.name = p.name || rp.name;
-        if (p.cfg) rp.cfg = p.cfg;
-        rp.tnx = rnx;
-        rp.tny = rny;
-        rp.med = !!p.med;
-        rp.medMins = p.mm || 0;
-        if (p.chat && p.chat !== rp.chat) pushChatLine(rp.name, p.chat);
-        rp.chat = p.chat || '';
+    const snapshot = [];
+    for (const sock of this.state.getWebSockets()) {
+      if (sock !== server) {
+        const p = sock.deserializeAttachment();
+        if (p) snapshot.push(p);
+      }
     }
+
+    server.send(JSON.stringify({ t: "welcome", id, players: snapshot }));
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  webSocketMessage(ws, raw) {
+    const me = ws.deserializeAttachment();
+    if (!me) return;
+
+    let d;
+    try {
+      d = JSON.parse(typeof raw === "string" ? raw : new TextDecoder().decode(raw));
+    } catch {
+      return;
+    }
+
+    if (d.t === "join") {
+      me.name = String(d.n || "Hành Giả").slice(0, 14);
+      me.cfg = d.c || null;
+      ws.serializeAttachment(me);
+      this.broadcast({ t: "state", p: me }, ws);
+    } else if (d.t === "move") {
+      me.nx = Number.isFinite(Number(d.nx)) ? Number(d.nx) : 500;
+      me.ny = Number.isFinite(Number(d.ny)) ? Number(d.ny) : 780;
+      me.med = !!d.med;
+      me.mm = Number.isFinite(Number(d.mm)) ? Number(d.mm) : 0;
+      me.chat = String(d.ch || "").slice(0, 60);
+      ws.serializeAttachment(me);
+      this.broadcast({ t: "state", p: me }, ws);
+    }
+  }
+
+  webSocketClose(ws) {
+    const me = ws.deserializeAttachment();
+    if (me) {
+      this.broadcast({ t: "leave", id: me.id }, ws);
+    }
+    try {
+      ws.close();
+    } catch {}
+  }
+
+  webSocketError(ws) {
+    this.webSocketClose(ws);
+  }
+
+  broadcast(obj, exceptWs) {
+    const msg = JSON.stringify(obj);
+    for (const sock of this.state.getWebSockets()) {
+      if (sock !== exceptWs) {
+        try {
+          sock.send(msg);
+        } catch {}
+      }
+    }
+  }
 }
 
-function startWsSync() {
-    if (wsSyncTimer) return;
-    wsSyncTimer = setInterval(() => {
-        sendWs({
-            t: 'move',
-            nx: Math.round(myNX * 1000),
-            ny: Math.round(myNY * 1000),
-            med: isMed,
-            mm: Math.floor(getEffectiveMedMinutes()),
-            ch: chatMsg
-        });
-    }, 180);
-}
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const room = url.searchParams.get("room") || "rotmgthien_v10";
+    const id = env.ROOM_DO.idFromName(room);
+    return env.ROOM_DO.get(id).fetch(request);
+  }
+};
