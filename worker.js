@@ -23,8 +23,7 @@ export class RoomDO {
       nx: 500,
       ny: 780,
       med: false,
-      mm: 0,
-      chat: ""
+      mm: 0
     };
     server.serializeAttachment(me);
 
@@ -61,9 +60,12 @@ export class RoomDO {
       me.ny = Number.isFinite(Number(d.ny)) ? Number(d.ny) : 780;
       me.med = !!d.med;
       me.mm = Number.isFinite(Number(d.mm)) ? Number(d.mm) : 0;
-      me.chat = String(d.ch || "").slice(0, 60);
       ws.serializeAttachment(me);
       this.broadcast({ t: "state", p: me }, ws);
+    } else if (d.t === "namaste") {
+      if (!me.med) {
+        this.broadcast({ t: "namaste", id: me.id }, ws);
+      }
     }
   }
 
