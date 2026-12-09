@@ -1,3 +1,6 @@
+const DEFAULT_ROOM = "rotmgthien_v10";
+const MAX_ROOM_PEOPLE = 20;
+
 export class RoomDO {
   constructor(state, env) {
     this.state = state;
@@ -7,6 +10,11 @@ export class RoomDO {
   async fetch(request) {
     if (request.headers.get("Upgrade") !== "websocket") {
       return new Response("OK - rotmgthien WebSocket endpoint", { status: 200 });
+    }
+
+    const activeSockets = this.state.getWebSockets();
+    if (activeSockets.length >= MAX_ROOM_PEOPLE) {
+      return new Response("Room full (20/20)", { status: 429 });
     }
 
     const pair = new WebSocketPair();
@@ -28,7 +36,7 @@ export class RoomDO {
     server.serializeAttachment(me);
 
     const snapshot = [];
-    for (const sock of this.state.getWebSockets()) {
+    for (const sock of activeSockets) {
       if (sock !== server) {
         const p = sock.deserializeAttachment();
         if (p) snapshot.push(p);
@@ -51,20 +59,36 @@ export class RoomDO {
     }
 
     if (d.t === "join") {
-      me.name = String(d.n || "Hành Giả").slice(0, 14);
-      me.cfg = d.c || null;
+      me.name = String(d.n || "Hành Giả").trim().slice(0, 14) || "Hành Giả";
+      const rawCfg = d.c && typeof d.c === "object" ? d.c : {};
+      me.cfg = {
+        gender: rawCfg.gender === "female" ? "female" : "male",
+        skin: typeof rawCfg.skin === "string" ? rawCfg.skin.slice(0, 16) : "#f4b084",
+        hairStyle: Number.isFinite(Number(rawCfg.hairStyle))
+          ? Math.max(0, Math.min(4, Math.floor(Number(rawCfg.hairStyle))))
+          : 1,
+        outfitId: Number.isFinite(Number(rawCfg.outfitId))
+          ? Math.max(0, Math.min(3, Math.floor(Number(rawCfg.outfitId))))
+          : 0
+      };
       ws.serializeAttachment(me);
       this.broadcast({ t: "state", p: me }, ws);
     } else if (d.t === "move") {
-      me.nx = Number.isFinite(Number(d.nx)) ? Number(d.nx) : 500;
-      me.ny = Number.isFinite(Number(d.ny)) ? Number(d.ny) : 780;
+      const nx = Number(d.nx);
+      const ny = Number(d.ny);
+      const mm = Number(d.mm);
+
+      me.nx = Number.isFinite(nx) ? Math.max(50, Math.min(950, Math.round(nx))) : 500;
+      me.ny = Number.isFinite(ny) ? Math.max(660, Math.min(960, Math.round(ny))) : 780;
       me.med = !!d.med;
-      me.mm = Number.isFinite(Number(d.mm)) ? Number(d.mm) : 0;
+      me.mm = Number.isFinite(mm) ? Math.max(0, Math.floor(mm)) : 0;
+
       ws.serializeAttachment(me);
       this.broadcast({ t: "state", p: me }, ws);
     } else if (d.t === "namaste") {
       if (!me.med) {
-        this.broadcast({ t: "namaste", id: me.id }, ws);
+        const to = typeof d.to === "string" ? d.to.slice(0, 16) : "";
+        this.broadcast({ t: "namaste", id: me.id, to }, ws);
       }
     }
   }
@@ -98,7 +122,7 @@ export class RoomDO {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    const room = url.searchParams.get("room") || "rotmgthien_v10";
+    const room = (url.searchParams.get("room") || DEFAULT_ROOM).slice(0, 40);
     const id = env.ROOM_DO.idFromName(room);
     return env.ROOM_DO.get(id).fetch(request);
   }
