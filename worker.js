@@ -87,8 +87,7 @@ export class RoomDO {
       this.broadcast({ t: "state", p: me }, ws);
     } else if (d.t === "namaste") {
       if (!me.med) {
-        const to = typeof d.to === "string" ? d.to.slice(0, 16) : "";
-        this.broadcast({ t: "namaste", id: me.id, to }, ws);
+        this.broadcast({ t: "namaste", id: me.id }, ws);
       }
     }
   }
